@@ -66,6 +66,12 @@ class SharkVacuum:
         self.has_areas_v3: bool = False
         self.api_backend: str = "ayla"
         self.room_name_map: dict[str, str] = {}
+        # MOP_ROBOTS / NO_MOP_ROBOTS: True/False forces the mop capability
+        # gates below; None leaves them to auto-detection.
+        self.mop_override: bool | None = None
+        # Set by the poll loop once this robot has reported a real
+        # CleaningParameters value this session (see has_wet_dry).
+        self.wet_dry_seen: bool = False
 
     def to_robot_room_names(self, rooms: list[str]) -> list[str]:
         """Reverse-map display names to robot_room_name values for the API.
@@ -104,7 +110,13 @@ class SharkVacuum:
             "product_name": metadata.get("deviceName", "Shark Robot"),
             "model": registry.get("Device_Model_Number", "Unknown"),
             "oem_model": registry.get("Device_Serial_Num", ""),
-            "connection_status": "Online" if connectivity.get("connected") else "Offline",
+            # Only an explicit connected=false counts as offline: if skegox
+            # ever omits the flag, robots must not all go unavailable.
+            "connection_status": (
+                "Offline"
+                if isinstance(connectivity, dict) and connectivity.get("connected", True) is False
+                else "Online"
+            ),
         }
         vac = cls(compat)
 
@@ -318,10 +330,6 @@ class SharkVacuum:
             return "returning"
         if sys_st in (SYS_ST_DOCKED, SYS_ST_DOCK_ACTIVITY):
             return "docked"
-        # A Deep run (Operating_Mode 8) sets no job, so without this a pause
-        # or a stuck robot mid-Deep read "idle" (mode 0).
-        if sys_st == SYS_ST_PAUSED and self.deep_run_active:
-            return "paused"
         return None
 
     @property
@@ -371,23 +379,45 @@ class SharkVacuum:
 
         Flow_Mode alone is NOT a reliable signal — dry-only models
         (e.g. AV251WAXUS) and wet/dry models (UR2850ZEUS) also report it.
-        MopPlateAttached is only present on models with a physical mop
-        plate, so it is the capability gate for the water flow level
-        select. Both backends land properties in `_properties` under the
-        `GET_` name, so this works for skegox and Ayla alike.
+        MopPlateAttached is the auto-detection gate, but it isn't perfect
+        either: some vacuum-only models (UR2360EEUS) carry it in their
+        shadow too, which is what MOP_ROBOTS / NO_MOP_ROBOTS are for.
         """
+        if self.mop_override is not None:
+            return self.mop_override
         return PROP_GET_MOP_PLATE_ATTACHED in self._properties
+
+    @property
+    def cleaning_parameters(self) -> dict[str, Any]:
+        """CleaningParameters parsed to a dict; {} when empty or unparseable."""
+        raw = self._get_prop(PROP_GET_CLEANING_PARAMETERS)
+        if isinstance(raw, dict):
+            return raw
+        if not isinstance(raw, str) or not raw.strip():
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
 
     @property
     def has_wet_dry(self) -> bool:
         """Whether this model supports wet/dry/deep clean modes.
 
-        CleaningParameters (e.g. '{"Dry":1,"Wet":0,"Deep":0,"CleanStage":2}')
-        is only present on wet/dry-capable models such as the UR2850ZEUS
-        and RV2820YEUS. Its value is live clean state, not a capability
-        flag — only the property's PRESENCE is the signal.
+        Wet/dry models (UR2850ZEUS, RV2820YEUS) report CleaningParameters as
+        a JSON object like '{"Dry":1,"Wet":0,"Deep":0,"CleanStage":2}'.
+        Mere presence is NOT enough: a vacuum-only UR2360EEUS carries the
+        property as an empty string. So it takes a real value, and once
+        seen it sticks for the session (wet_dry_seen) in case the value is
+        cleared between runs. MOP_ROBOTS / NO_MOP_ROBOTS override it.
         """
-        return PROP_GET_CLEANING_PARAMETERS in self._properties
+        if self.mop_override is not None:
+            return self.mop_override
+        if self.wet_dry_seen:
+            return True
+        params = self.cleaning_parameters
+        return any(k in params for k in ("Wet", "Dry", "Deep"))
 
     @property
     def dock_sensor_data(self) -> dict[str, Any]:
@@ -556,25 +586,6 @@ class SharkVacuum:
         return val if isinstance(val, str) else None
 
     @property
-    def deep_run_active(self) -> bool:
-        """Whether a Deep (vacuum then mop) run is under way.
-
-        Deep runs leave AreasToClean_V3 at "*", so the job can't show them.
-        On UR2850ZEUS, CleaningParameters reports Deep 1 with CleanStage 1
-        (starting) or 2 (running, including the dock stop between passes),
-        and CleanStage 3 with Deep 0 once the run is over.
-        """
-        params = self._get_json_dict_prop(PROP_GET_CLEANING_PARAMETERS)
-        if not params:
-            return False
-        return params.get("Deep") == 1 and params.get("CleanStage") in (1, 2)
-
-    @property
-    def run_active(self) -> bool:
-        """A job or a Deep run is under way: keeps fast polling on."""
-        return bool(self.job_active) or (self.uses_job_state and self.deep_run_active)
-
-    @property
     def uses_job_state(self) -> bool:
         """True when both job fields are readable, enabling job-aware state."""
         return self.sys_st is not None and self.job_active is not None
@@ -604,6 +615,9 @@ class SharkVacuum:
             # STOP is 0, which is falsy, so compare against None explicitly.
             "operating_mode": self.operating_mode.name if self.operating_mode is not None else "unknown",
             "is_docked": self.is_docked,
+            # The cloud's connectivity flag (two offline polls in a row make
+            # the entities unavailable).
+            "cloud_online": self.is_online,
             "firmware_version": self.firmware_version,
             "model_number": self.model_number,
             "is_evacuating": self.is_evacuating,
