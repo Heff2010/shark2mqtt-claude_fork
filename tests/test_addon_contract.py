@@ -152,7 +152,8 @@ class TestImageLayout:
         assert "type=semver,pattern={{version}}" in wf, "image tag X.Y.Z (no v)"
         assert "type=semver,pattern={{major}}.{{minor}}" in wf
         assert "type=semver,pattern={{major}}" in wf
-        assert "value=latest" in wf
+        # This fork never publishes "latest": users pin an exact version.
+        assert "latest=false" in wf and "value=latest" not in wf
         assert "linux/amd64,linux/arm64" in wf, "release images stay multi-arch"
 
 
