@@ -196,6 +196,35 @@ class MqttClient:
         self._offline_polls: dict[str, int] = {}
         # True once connected for real (not in unit tests that never connect).
         self._expect_listener = False
+        if self._id_prefix and self._prefix == "shark2mqtt":
+            logger.warning(
+                "ENTITY_ID_PREFIX is set but MQTT_PREFIX is still the default "
+                "'shark2mqtt'. If another copy of shark2mqtt uses the same "
+                "broker, both will act on each other's commands. Set a "
+                "different MQTT_PREFIX."
+            )
+
+    @property
+    def _id_prefix(self) -> str:
+        """"<prefix>_" when ENTITY_ID_PREFIX is set, else "" (today's IDs)."""
+        prefix = getattr(self._config, "entity_id_prefix", "")
+        return f"{prefix}_" if isinstance(prefix, str) and prefix else ""
+
+    def _device_info(self, device: SharkVacuum) -> dict[str, Any]:
+        """HA device block, kept separate from an unprefixed copy's device."""
+        info = dict(device.device_info)
+        if self._id_prefix:
+            info["identifiers"] = [f"{self._id_prefix}{i}" for i in info["identifiers"]]
+            info["name"] = f"{info['name']} ({self._config.entity_id_prefix})"
+        return info
+
+    def _discovery_ids(self, device: SharkVacuum) -> tuple[str, str]:
+        """(unique_id base, object_id base) for a robot's entities."""
+        uid = f"{self._id_prefix}shark2mqtt_{device.dsn}"
+        slug = self._id_prefix + re.sub(
+            r"[^a-z0-9]+", "_", device.product_name.lower()
+        ).strip("_")
+        return uid, slug
 
     async def __aenter__(self) -> MqttClient:
         will = aiomqtt.Will(
@@ -285,8 +314,8 @@ class MqttClient:
         digest = hashlib.sha256(svg.encode("utf-8")).hexdigest()
         if self._map_sigs.get(dsn) == digest:
             return
-        uid = f"shark2mqtt_{dsn}"
-        slug = re.sub(r"[^a-z0-9]+", "_", device.product_name.lower()).strip("_")
+        uid, slug = self._discovery_ids(device)
+        device_info = self._device_info(device)
         topic = f"{self._prefix}/{dsn}/map"
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/image/{uid}_map/config",
@@ -297,7 +326,7 @@ class MqttClient:
                 "image_topic": topic,
                 "content_type": "image/svg+xml",
                 "icon": "mdi:floor-plan",
-                "device": device.device_info,
+                "device": device_info,
             },
             retain=True,
         )
@@ -308,15 +337,15 @@ class MqttClient:
     async def publish_discovery(self, device: SharkVacuum) -> None:
         """Publish HA MQTT autodiscovery configs for a vacuum and its sensors."""
         dsn = device.dsn
-        uid = f"shark2mqtt_{dsn}"
-        slug = re.sub(r"[^a-z0-9]+", "_", device.product_name.lower()).strip("_")
+        uid, slug = self._discovery_ids(device)
+        device_info = self._device_info(device)
 
         # Discovery configs are retained, so republishing every poll cycle
         # is pure noise (issue #29). Skip unless something that feeds the
         # configs (device info or room list) actually changed.
         sig = json.dumps(
             {
-                "device": device.device_info,
+                "device": device_info,
                 "rooms": device.rooms,
                 "has_flow_mode": device.has_flow_mode,
                 "has_dock_tanks": device.has_dock_tanks,
@@ -349,7 +378,7 @@ class MqttClient:
                 ],
                 **self._availability(dsn),
                 "value_template": "{{ value_json.state }}",
-                "device": device.device_info,
+                "device": device_info,
             },
             retain=True,
         )
@@ -370,7 +399,7 @@ class MqttClient:
                     "options": ["eco", "normal", "max"],
                     "icon": "mdi:water-percent",
                     **self._availability(dsn),
-                    "device": device.device_info,
+                    "device": device_info,
                 },
                 retain=True,
             )
@@ -405,7 +434,7 @@ class MqttClient:
                 config["payload_off"] = False
             config.update(spec.extra)
             config.update(self._availability(dsn))
-            config["device"] = device.device_info
+            config["device"] = device_info
             await self._publish(topic, config, retain=True)
 
         # Device trigger for error events (fires in HA automation UI)
@@ -416,7 +445,7 @@ class MqttClient:
                 "type": "action",
                 "subtype": "error",
                 "topic": f"{self._prefix}/{dsn}/error_event",
-                "device": device.device_info,
+                "device": device_info,
             },
             retain=True,
         )
@@ -437,7 +466,7 @@ class MqttClient:
                         "payload_press": json.dumps({"room": room}),
                         "icon": "mdi:robot-vacuum",
                         **self._availability(dsn),
-                        "device": device.device_info,
+                        "device": device_info,
                     },
                     retain=True,
                 )
@@ -464,7 +493,7 @@ class MqttClient:
                     "options": options,
                     "icon": "mdi:broom",
                     **self._availability(dsn),
-                    "device": device.device_info,
+                    "device": device_info,
                 },
                 retain=True,
             )
@@ -482,7 +511,7 @@ class MqttClient:
                         "payload_press": "vacuum_and_mop",
                         "icon": "mdi:water-pump",
                         **self._availability(dsn),
-                        "device": device.device_info,
+                        "device": device_info,
                     },
                     retain=True,
                 )
