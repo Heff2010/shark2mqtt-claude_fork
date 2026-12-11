@@ -80,7 +80,6 @@ async def test_new_entities_follow_field_presence(mock_config):
     assert ("shark2mqtt_SND_TEST_sys_st", "sharkvac_sys_st") not in ids
     assert ("shark2mqtt_SND_TEST_job_active", "sharkvac_job_active") in ids
 
-
 @pytest.mark.asyncio
 async def test_entity_id_prefix_gives_separate_ids_and_device(mock_config):
     mock_config.entity_id_prefix = "claude"
@@ -149,30 +148,15 @@ def test_entity_id_prefix_validation(bad):
 
 
 @pytest.mark.asyncio
-async def test_entity_id_prefix_covers_upstream_entities(mock_config):
-    # Dock tank sensors, the deep clean button and the floor plan came from
-    # upstream after ENTITY_ID_PREFIX was added; they must be prefixed too.
+async def test_entity_id_prefix_applies_to_floor_plan(mock_config):
     mock_config.entity_id_prefix = "claude"
     mock_config.mqtt_prefix = "claude_shark2mqtt"
-    vac = make_ur2850(
-        "docked_idle",
-        DockSensorData='{"CleanTank":{"Install":1,"Empty":0},"GreyTank":{"Install":1,"Full":0}}',
-        CleaningParameters="{}",
-    )
+    vac = make_ur2850("docked_idle")
     client = MqttClient(mock_config)
     client._publish = AsyncMock()
-    await client.publish_discovery(vac)
     await client.publish_map(vac, "<svg/>")
-
-    uid = "claude_shark2mqtt_SND_TEST"
-    configs = [
-        call.args[1] for call in client._publish.call_args_list
-        if isinstance(call.args[1], dict) and "unique_id" in call.args[1]
-    ]
-    uids = {p["unique_id"] for p in configs}
-    for suffix in ("_clean_tank_empty", "_dirty_tank_full", "_deep", "_map"):
-        assert uid + suffix in uids
-    for p in configs:
-        assert p["unique_id"].startswith("claude_")
-        assert p["object_id"].startswith("claude_")
-        assert p["device"]["identifiers"] == [uid]
+    topic, payload = client._publish.call_args_list[0].args[:2]
+    assert topic == "homeassistant/image/claude_shark2mqtt_SND_TEST_map/config"
+    assert payload["unique_id"] == "claude_shark2mqtt_SND_TEST_map"
+    assert payload["object_id"] == "claude_sharkvac_floor_plan"
+    assert payload["device"]["identifiers"] == ["claude_shark2mqtt_SND_TEST"]

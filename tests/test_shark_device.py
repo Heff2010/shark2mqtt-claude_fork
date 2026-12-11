@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -83,21 +83,6 @@ class TestDockedState:
 
 
 class TestOperatingModeAttribute:
-    def test_stop_is_named_not_unknown(self):
-        # OperatingMode.STOP == 0 is falsy; it must still be reported by name.
-        vac = make_vacuum(operating_mode=0, docked_status=0)
-        assert vac.to_attributes_payload()["operating_mode"] == "STOP"
-
-    def test_other_modes_are_named(self):
-        vac = make_vacuum(operating_mode=2)
-        assert vac.to_attributes_payload()["operating_mode"] == "START"
-
-    def test_absent_mode_is_unknown(self):
-        data = make_skegox_device()
-        del data["shadow"]["properties"]["reported"]["Operating_Mode"]
-        vac = SharkVacuum.from_skegox(data)
-        assert vac.to_attributes_payload()["operating_mode"] == "unknown"
-
     # Issues #48/#49: STOP is 0, which is falsy, so the attribute used to
     # read "unknown" whenever the robot was stopped or docked.
     def test_stop_is_named(self):
@@ -231,6 +216,32 @@ class TestWetDryCapability:
         assert vac.has_wet_dry is True
         assert vac.has_flow_mode is True
         assert "water_flow" in vac.to_attributes_payload()
+
+    def test_empty_cleaning_parameters_is_not_wet_dry(self):
+        # A vacuum-only UR2360EEUS reports the mop-family fields with empty
+        # values: CleaningParameters "" and MopPlateAttached false.
+        vac = make_vacuum()
+        vac._properties["GET_CleaningParameters"] = ""
+        assert vac.has_wet_dry is False
+
+    def test_wet_dry_latch_survives_cleared_value(self):
+        vac = make_vacuum()
+        vac._properties["GET_CleaningParameters"] = ""
+        vac.wet_dry_seen = True
+        assert vac.has_wet_dry is True
+
+    def test_no_mop_override_beats_detection(self):
+        vac = make_wet_dry_vacuum()
+        vac.mop_override = False
+        assert vac.has_wet_dry is False
+        assert vac.has_flow_mode is False
+        assert "water_flow" not in vac.to_attributes_payload()
+
+    def test_mop_override_forces_capability(self):
+        vac = make_vacuum()
+        vac.mop_override = True
+        assert vac.has_wet_dry is True
+        assert vac.has_flow_mode is True
 
     @pytest.mark.asyncio
     async def test_discovery_retracts_select_for_vac_only(self, mock_config):
