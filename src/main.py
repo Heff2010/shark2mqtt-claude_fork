@@ -354,7 +354,8 @@ def _wants_fast_poll(device: SharkVacuum) -> bool:
     """
     if not device.is_online:
         return False
-    return device.ha_state in _ACTIVE_STATES or bool(device.job_active)
+    # run_active: a job, or a Deep run on the dock between its passes.
+    return device.ha_state in _ACTIVE_STATES or device.run_active
 
 
 def _auth_status(err: SharkAuthError) -> dict[str, str]:
