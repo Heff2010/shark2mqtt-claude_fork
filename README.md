@@ -7,18 +7,17 @@ Bridge SharkNinja robot vacuums to [Home Assistant](https://www.home-assistant.i
 
 ## What this fork changes, and why
 
-The original bridge works on many Shark models, but on the UR2850ZEUS several things were wrong. This fork fixes them. Each change only switches on when the robot reports the data it needs, so other models should behave as they do with the original.
+The original bridge works on many Shark models, but on the UR2850ZEUS several things were wrong. Each change only switches on when the robot reports the data it needs, so other models should behave as they do with the original.
+
+Most of this fork's fixes have since been taken into the original project (v1.7.0 and later), so they are in both: the configurable pause value (`PAUSE_OPERATING_MODE`), token login (`BROWSER_LOGIN=false`), the paused, returning and docked states from the UR2850's system status code and clean job (including Docked while it empties its bin mid-job), faster polling during a job, and the **System Status Code** and **Job Active** entities.
+
+What this fork still adds on top of the original:
 
 | Change | Why |
 |---|---|
-| **Configurable pause value** (`PAUSE_OPERATING_MODE`) | The UR2850 ignores the standard pause command (`1`). Sending `0` pauses it. |
-| **Correct paused, docked and cleaning states** | The UR2850 reports a system status code and a clean job. The bridge now uses them, so Home Assistant shows Paused, Returning and Docked correctly, shows Docked while the robot empties its bin mid-job, and shows Cleaning for runs started from the Shark app or a Shark schedule. |
-| **Faster updates during a job** | Fast polling starts as soon as a clean job exists, not only once the robot is moving. |
 | **Deep runs** | The Deep button's vacuum-then-mop run sets no clean job, so the bridge reads it from `CleaningParameters` instead. A stop mid-run shows Paused, not Idle, and polling stays fast while the robot is on the dock between passes. |
-| **New diagnostic entities** | **System Status Code** and **Job Active**, on models that report them. |
-| **Token login** (`BROWSER_LOGIN=false`) | The automated browser login fails on many setups and repeated failures can lock the Shark account. With it off, you log in yourself in a normal browser and give the bridge the token file. |
 | **Side by side mode** (`ENTITY_ID_PREFIX`) | Lets this fork run next to the original during testing, with its own entities and MQTT topics. |
-| **Stop no longer crashes** | Stop failed when the robot's mode was unknown. |
+| **Its own image** | Published as `ghcr.io/heff2010/shark2mqtt` with exact version tags only, for the [Home Assistant app](https://github.com/Heff2010/shark2mqtt-addon-claude_fork). |
 
 Saving the log to daily files is a feature of the [Home Assistant app](https://github.com/Heff2010/shark2mqtt-addon-claude_fork), not of this bridge.
 
